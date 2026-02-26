@@ -1,0 +1,117 @@
+import asyncio
+import logging
+import os
+from aiogram import Bot, Dispatcher, types, F
+from aiogram.filters import Command
+from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
+from aiogram.utils.keyboard import InlineKeyboardBuilder
+
+# Enable logging
+logging.basicConfig(level=logging.INFO)
+
+# Get token from environment variable
+BOT_TOKEN = os.getenv("BOT_TOKEN", "8215895515:AAG3B92Bj-ReGhNxcVmXIC3DqHMSgOk8Gmk")
+
+# In-memory database for stationery products (name -> {"price": float, "quantity": int})
+# You can replace this with a real database later.
+products = {
+    "Pencil": {"price": 1.50, "quantity": 100},
+    "Notebook": {"price": 3.00, "quantity": 50},
+    "Eraser": {"price": 0.50, "quantity": 200},
+    "Pen": {"price": 2.00, "quantity": 150}
+}
+
+bot = Bot(token=BOT_TOKEN)
+dp = Dispatcher()
+
+def get_product_keyboard(product_name: str) -> InlineKeyboardMarkup:
+    """Creates the inline keyboard with -1 and +1 buttons."""
+    builder = InlineKeyboardBuilder()
+    builder.add(InlineKeyboardButton(text="-1", callback_data=f"dec_{product_name}"))
+    builder.add(InlineKeyboardButton(text="+1", callback_data=f"inc_{product_name}"))
+    return builder.as_markup()
+
+def get_product_text(product_name: str) -> str:
+    """Generates the text for the product message."""
+    product = products[product_name]
+    return (
+        f"📦 **{product_name}**\n"
+        f"💰 Price: ${product['price']:.2f}\n"
+        f"📊 Quantity in stock: {product['quantity']}"
+    )
+
+@dp.message(Command("start"))
+async def send_welcome(message: types.Message):
+    """Handler for the /start command."""
+    welcome_text = (
+        "Welcome to the Stationery Bot! 📝\n\n"
+        "I have the following products in stock:\n"
+        + "\n".join([f"- {name}" for name in products.keys()]) +
+        "\n\nType a product name to see its details and manage stock."
+    )
+    await message.reply(welcome_text)
+
+@dp.message(F.text)
+async def handle_product_name(message: types.Message):
+    """Handler for text messages (expecting product names)."""
+    # Capitalize to match dictionary keys loosely
+    product_name = message.text.strip().capitalize()
+    
+    if product_name in products:
+        text = get_product_text(product_name)
+        keyboard = get_product_keyboard(product_name)
+        await message.reply(text, reply_markup=keyboard, parse_mode="Markdown")
+    else:
+        await message.reply("Sorry, I don't have that product in stock. Please check the spelling.")
+
+@dp.callback_query(F.data.startswith("dec_") | F.data.startswith("inc_"))
+async def handle_quantity_change(callback_query: types.CallbackQuery):
+    """Handler for the inline keyboard buttons (-1 and +1)."""
+    # Split the callback data to get the action and product name
+    action, product_name = callback_query.data.split("_", 1)
+    
+    if product_name not in products:
+        await callback_query.answer("Product not found.", show_alert=True)
+        return
+        
+    product = products[product_name]
+    
+    # Update quantity
+    if action == "inc":
+        product["quantity"] += 1
+    elif action == "dec":
+        if product["quantity"] > 0:
+            product["quantity"] -= 1
+        else:
+            await callback_query.answer("Quantity cannot be less than 0!", show_alert=True)
+            return
+
+    # Update the message with the new quantity
+    new_text = get_product_text(product_name)
+    new_keyboard = get_product_keyboard(product_name)
+    
+    try:
+        await callback_query.message.edit_text(
+            text=new_text,
+            reply_markup=new_keyboard,
+            parse_mode="Markdown"
+        )
+    except Exception as e:
+        # aiogram might throw an error if the content doesn't actually change
+        logging.warning(f"Message not edited: {e}")
+        
+    # Always acknowledge the callback query
+    await callback_query.answer(f"Updated {product_name} quantity.")
+
+async def main():
+    if not BOT_TOKEN:
+        logging.error("BOT_TOKEN environment variable is not set! Please add it in Secrets.")
+        return
+        
+    logging.info("Starting bot...")
+    # Drop pending updates and start polling
+    await bot.delete_webhook(drop_pending_updates=True)
+    await dp.start_polling(bot)
+
+if __name__ == "__main__":
+    asyncio.run(main())
